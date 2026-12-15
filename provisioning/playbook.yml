@@ -53,3 +53,39 @@
         name: wazuh-agent
         enabled: true
         state: restarted
+
+- name: Validate Kali security tool logging
+  hosts: kali
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Ensure Auditd is running
+      ansible.builtin.systemd:
+        name: auditd
+        enabled: true
+        state: started
+
+    - name: Wait for Wazuh Agent connection
+      ansible.builtin.wait_for:
+        path: /var/ossec/var/run/wazuh-agentd.state
+        search_regex: "status='connected'"
+        timeout: 120
+
+    - name: Generate security tool execution events
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - nmap --version
+        - sqlmap --version
+        - tcpdump --version
+      changed_when: false
+
+    - name: Verify local Auditd events
+      ansible.builtin.command:
+        cmd: ausearch -k audit-wazuh-x -ts recent -i
+      register: audit_events
+      changed_when: false
+
+    - name: Display generated audit events
+      ansible.builtin.debug:
+        var: audit_events.stdout_lines
