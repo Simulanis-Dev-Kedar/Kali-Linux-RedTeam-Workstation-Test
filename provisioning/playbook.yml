@@ -44,17 +44,94 @@
     wazuh_manager: "10.10.1.17"
 
   tasks:
+    - name: Get unique VM machine ID
+      ansible.builtin.command:
+        cmd: cat /etc/machine-id
+      register: vm_machine_id
+      changed_when: false
+
+    - name: Validate machine ID
+      ansible.builtin.assert:
+        that:
+          - (vm_machine_id.stdout | trim) is match('^[0-9a-f]{32}$')
+          - (vm_machine_id.stdout | trim) != '00000000000000000000000000000000'
+
+    - name: Generate unique Wazuh Agent name
+      ansible.builtin.set_fact:
+        wazuh_agent_name: "{{ inventory_hostname }}-{{ vm_machine_id.stdout | trim }}"
+
+    - name: Display unique Wazuh Agent name
+      ansible.builtin.debug:
+        var: wazuh_agent_name
+
+    - name: Stop Wazuh Agent before configuration
+      ansible.builtin.systemd:
+        name: wazuh-agent
+        state: stopped
+
     - name: Configure Wazuh Manager address
       ansible.builtin.replace:
         path: /var/ossec/etc/ossec.conf
         regexp: '<address>[^<]*</address>'
         replace: '<address>{{ wazuh_manager }}</address>'
 
+    - name: Configure unique Wazuh enrollment identity
+      ansible.builtin.shell: |
+        python3 - <<'PY'
+        import re
+        from pathlib import Path
+
+        path = Path("/var/ossec/etc/ossec.conf")
+        original = path.read_text()
+        agent_name = "{{ wazuh_agent_name }}"
+
+        def update_enrollment(match):
+            content = re.sub(
+                r'<agent_name>.*?</agent_name>',
+                '',
+                match.group(1),
+                flags=re.S
+            )
+            return (
+                '<enrollment>' + content.rstrip()
+                + '\n      <agent_name>' + agent_name
+                + '</agent_name>\n    </enrollment>'
+            )
+
+        updated, count = re.subn(
+            r'<enrollment>(.*?)</enrollment>',
+            update_enrollment,
+            original,
+            count=1,
+            flags=re.S
+        )
+
+        if count == 0:
+            updated, count = re.subn(
+                r'</client>',
+                '<enrollment>\n'
+                '      <enabled>yes</enabled>\n'
+                '      <agent_name>' + agent_name + '</agent_name>\n'
+                '    </enrollment>\n  </client>',
+                original,
+                count=1
+            )
+
+        if count == 0:
+            raise RuntimeError("Wazuh client configuration not found")
+
+        if updated != original:
+            path.write_text(updated)
+            print("Enrollment configuration updated")
+        PY
+      register: enrollment_config
+      changed_when: "'Enrollment configuration updated' in enrollment_config.stdout"
+
     - name: Start Wazuh Agent
       ansible.builtin.systemd:
         name: wazuh-agent
         enabled: true
-        state: restarted
+        state: started
 
 - name: Validate Kali security tool logging
   hosts: kali
@@ -68,11 +145,15 @@
         enabled: true
         state: started
 
-    - name: Allow Wazuh Agent initialization
-      ansible.builtin.pause:
-        seconds: 30
+    - name: Wait for Wazuh Agent connection
+      ansible.builtin.wait_for:
+        path: /var/ossec/var/run/wazuh-agentd.state
+        search_regex: "status='connected'"
+        timeout: 120
+      register: wazuh_connection
+      ignore_errors: true
 
-    - name: Check Wazuh Agent connection
+    - name: Check Wazuh Agent connection status
       ansible.builtin.command:
         cmd: cat /var/ossec/var/run/wazuh-agentd.state
       register: wazuh_status
@@ -118,3 +199,4 @@
           - "Return code: {{ audit_events.rc }}"
           - "{{ audit_events.stdout_lines }}"
           - "{{ audit_events.stderr_lines }}"
+          
