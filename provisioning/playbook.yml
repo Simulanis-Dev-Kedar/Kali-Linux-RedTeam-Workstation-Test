@@ -1,0 +1,55 @@
+---
+- name: Configure restricted Wazuh connectivity
+  hosts: man
+  become: true
+  gather_facts: false
+
+  vars:
+    wazuh_manager: "10.10.1.17"
+    sandbox_interface: "ens5"
+
+  tasks:
+    - name: Identify Wazuh outgoing interface
+      ansible.builtin.command:
+        cmd: "ip -4 route get {{ wazuh_manager }}"
+      register: wazuh_route
+      changed_when: false
+
+    - name: Set outgoing interface
+      ansible.builtin.set_fact:
+        wazuh_interface: "{{ wazuh_route.stdout.split('dev ')[1].split()[0] }}"
+
+    - name: Allow restricted Wazuh communication
+      ansible.builtin.shell: |
+        iptables -C FORWARD -i {{ sandbox_interface }} -o {{ wazuh_interface }} -d {{ wazuh_manager }} -p tcp --dport {{ item }} -j ACCEPT ||
+        iptables -I FORWARD -i {{ sandbox_interface }} -o {{ wazuh_interface }} -d {{ wazuh_manager }} -p tcp --dport {{ item }} -j ACCEPT
+
+        iptables -C FORWARD -i {{ wazuh_interface }} -o {{ sandbox_interface }} -s {{ wazuh_manager }} -p tcp --sport {{ item }} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT ||
+        iptables -I FORWARD -i {{ wazuh_interface }} -o {{ sandbox_interface }} -s {{ wazuh_manager }} -p tcp --sport {{ item }} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+
+        iptables -t nat -C POSTROUTING -o {{ wazuh_interface }} -d {{ wazuh_manager }} -p tcp --dport {{ item }} -j MASQUERADE ||
+        iptables -t nat -A POSTROUTING -o {{ wazuh_interface }} -d {{ wazuh_manager }} -p tcp --dport {{ item }} -j MASQUERADE
+      loop:
+        - 1514
+        - 1515
+
+- name: Configure Kali workstation
+  hosts: mcte-vms
+  become: true
+  gather_facts: false
+
+  vars:
+    wazuh_manager: "10.10.1.17"
+
+  tasks:
+    - name: Configure Wazuh Manager address
+      ansible.builtin.replace:
+        path: /var/ossec/etc/ossec.conf
+        regexp: '<address>[^<]*</address>'
+        replace: '<address>{{ wazuh_manager }}</address>'
+
+    - name: Start Wazuh Agent
+      ansible.builtin.systemd:
+        name: wazuh-agent
+        enabled: true
+        state: restarted
