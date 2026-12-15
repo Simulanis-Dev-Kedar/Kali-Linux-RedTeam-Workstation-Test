@@ -16,9 +16,6 @@ routers:
     flavor: standard.small
 
 networks:
-  - name: wan
-    cidr: 100.64.1.0/24
-
   - name: lan
     cidr: 10.50.20.0/24
 
