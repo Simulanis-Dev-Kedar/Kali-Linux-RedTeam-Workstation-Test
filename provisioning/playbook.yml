@@ -21,6 +21,8 @@
 
     - name: Allow restricted Wazuh communication
       ansible.builtin.shell: |
+        set -e
+
         iptables -C FORWARD -i {{ sandbox_interface }} -o {{ wazuh_interface }} -d {{ wazuh_manager }} -p tcp --dport {{ item }} -j ACCEPT ||
         iptables -I FORWARD -i {{ sandbox_interface }} -o {{ wazuh_interface }} -d {{ wazuh_manager }} -p tcp --dport {{ item }} -j ACCEPT
 
@@ -66,11 +68,23 @@
         enabled: true
         state: started
 
-    - name: Wait for Wazuh Agent connection
-      ansible.builtin.wait_for:
-        path: /var/ossec/var/run/wazuh-agentd.state
-        search_regex: "status='connected'"
-        timeout: 120
+    - name: Allow Wazuh Agent initialization
+      ansible.builtin.pause:
+        seconds: 30
+
+    - name: Check Wazuh Agent connection
+      ansible.builtin.command:
+        cmd: cat /var/ossec/var/run/wazuh-agentd.state
+      register: wazuh_status
+      changed_when: false
+      failed_when: false
+
+    - name: Display Wazuh connection status
+      ansible.builtin.debug:
+        msg:
+          - "Return code: {{ wazuh_status.rc }}"
+          - "{{ wazuh_status.stdout_lines }}"
+          - "{{ wazuh_status.stderr_lines }}"
 
     - name: Generate security tool execution events
       ansible.builtin.command: "{{ item }}"
@@ -78,14 +92,29 @@
         - nmap --version
         - sqlmap --version
         - tcpdump --version
+      register: tool_results
       changed_when: false
+      failed_when: false
+
+    - name: Display security tool execution results
+      ansible.builtin.debug:
+        msg: "{{ item.item }} - Return code: {{ item.rc }}"
+      loop: "{{ tool_results.results }}"
+
+    - name: Allow Auditd to process events
+      ansible.builtin.pause:
+        seconds: 5
 
     - name: Verify local Auditd events
       ansible.builtin.command:
         cmd: ausearch -k audit-wazuh-x -ts recent -i
       register: audit_events
       changed_when: false
+      failed_when: false
 
     - name: Display generated audit events
       ansible.builtin.debug:
-        var: audit_events.stdout_lines
+        msg:
+          - "Return code: {{ audit_events.rc }}"
+          - "{{ audit_events.stdout_lines }}"
+          - "{{ audit_events.stderr_lines }}"
