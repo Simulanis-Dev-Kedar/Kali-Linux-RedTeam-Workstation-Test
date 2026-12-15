@@ -1,0 +1,38 @@
+name: kali-testing
+
+hosts:
+  - name: kali
+    base_box:
+      image: Kali-Linux-RedTeam-Workstation-v1.0
+      mgmt_user: kali
+    flavor: mcte.webdashboard
+    hidden: false
+
+routers:
+  - name: edge
+    base_box:
+      image: Linux-Advanced-Router
+      mgmt_user: ubuntu
+    flavor: standard.small
+
+networks:
+  - name: wan
+    cidr: 100.64.1.0/24
+
+  - name: lan
+    cidr: 10.50.20.0/24
+
+net_mappings:
+  - host: kali
+    network: lan
+    ip: 10.50.20.10
+
+router_mappings:
+  - router: edge
+    network: lan
+    ip: 10.50.20.1
+
+groups:
+  - name: mcte-vms
+    nodes:
+      - kali
